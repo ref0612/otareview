@@ -3,24 +3,38 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Reporte de Cobranza — Pullman</title>
+  <title>Ventas por Portal</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=IBM+Plex+Sans:wght@300;400;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
+  <div id="loginScreen" class="login-screen" style="display:none">
+    <form id="loginForm" class="login-card">
+      <div class="brand"><span class="brand-icon">▶</span><span class="brand-name">Ventas por Portal<br><small>Reporte OTA · KonnectPro</small></span></div>
+      <label class="field-label" for="loginSub">Empresa (subdominio KonnectPro)</label>
+      <input id="loginSub" class="input-field" type="text" placeholder="ej: miempresa o miempresa.konnectpro.cl" autocomplete="organization" required />
+      <label class="field-label" for="loginUser">Usuario</label>
+      <input id="loginUser" class="input-field" type="text" autocomplete="username" required />
+      <label class="field-label" for="loginPass">Contraseña</label>
+      <input id="loginPass" class="input-field" type="password" autocomplete="current-password" required />
+      <div id="loginError" class="date-error" style="display:none"></div>
+      <button id="loginBtn" class="btn-primary" type="submit">Iniciar sesión</button>
+    </form>
+  </div>
+
   <div class="layout">
 
     <aside class="sidebar">
       <div class="brand">
         <span class="brand-icon">▶</span>
-        <span class="brand-name">Pullman<br><small>Reporte Cobranza</small></span>
+        <span class="brand-name">Ventas por Portal<br><small id="brandCompany">Reporte OTA</small></span>
       </div>
 
       <nav class="sidebar-nav">
-        <a class="nav-link active" data-view="resumen">Resumen</a>
-        <a class="nav-link" data-view="portales">Por Portal</a>
-        <a class="nav-link" data-view="detalle">Detalle</a>
+        <button type="button" class="nav-link active" data-view="resumen" aria-current="page">Resumen</button>
+        <button type="button" class="nav-link" data-view="portales">Por Portal</button>
+        <button type="button" class="nav-link" data-view="detalle">Detalle</button>
       </nav>
 
       <div class="sidebar-section">
@@ -38,6 +52,10 @@
       </div>
 
       <div id="statusMsg" class="status-msg"></div>
+
+      <div class="sidebar-section">
+        <button id="logoutBtn" class="btn-secondary">Cerrar sesión</button>
+      </div>
 
       <div class="sidebar-section">
         <div class="section-label">Cargar archivo</div>
@@ -69,21 +87,28 @@
         <p id="loadingMsg">Consultando API...</p>
       </div>
 
-      <div id="tokenExpiredBanner" class="token-banner" style="display:none">
-        <span>⚠️ El token de acceso expiró. Contacta al administrador para renovarlo.</span>
-      </div>
-
       <div id="dashboardContent" style="display:none">
         <section id="view-resumen" class="view">
           <div class="kpi-grid" id="kpiGrid"></div>
-          <div class="chart-row">
-            <div class="chart-card">
-              <div class="chart-title">Monto Neto por Portal</div>
-              <div id="barChart" class="bar-chart"></div>
+          <div class="summary-card">
+            <div class="summary-head">
+              <h2 class="chart-title">Ventas por portal</h2>
+              <span class="summary-hint">Haz clic en un portal para ver su detalle</span>
             </div>
-            <div class="chart-card narrow">
-              <div class="chart-title">Distribución %</div>
-              <div id="donutChart" class="donut-wrap"></div>
+            <div class="table-wrap">
+              <table class="data-table summary-table" aria-label="Resumen de ventas por portal">
+                <thead><tr>
+                  <th scope="col">Portal</th>
+                  <th scope="col" class="align-right">Boletos</th>
+                  <th scope="col" class="align-right">Vendido</th>
+                  <th scope="col" class="align-right">Devoluciones</th>
+                  <th scope="col" class="align-right">Neto</th>
+                  <th scope="col" class="share-col">% del vendido</th>
+                  <th scope="col" class="align-right">Devueltos</th>
+                </tr></thead>
+                <tbody id="portalSummaryBody"></tbody>
+                <tfoot id="portalSummaryFoot"></tfoot>
+              </table>
             </div>
           </div>
         </section>
@@ -109,6 +134,7 @@
             <table id="detailTable" class="data-table">
               <thead id="tableHead"></thead>
               <tbody id="tableBody"></tbody>
+              <tfoot id="tableFoot"></tfoot>
             </table>
           </div>
         </section>

@@ -1,7 +1,7 @@
 /* =============================================
-   PULLMAN DASHBOARD — script.js (Vercel)
+   VENTAS POR PORTAL — script.js (Vercel)
    Llama a /api/report (serverless function).
-   El token nunca está en este archivo.
+   El token se obtiene en /api/login y vive en sessionStorage.
    ============================================= */
 
 const MAX_DAYS = 10;
@@ -33,7 +33,40 @@ document.addEventListener('DOMContentLoaded',()=>{
   $('tableSearch').addEventListener('input', applyFilters);
   $('filterPortal').addEventListener('change', applyFilters);
   $('filterDevuelto').addEventListener('change', applyFilters);
+  $('loginForm').addEventListener('submit', doLogin);
+  $('logoutBtn').addEventListener('click', logout);
+  const ses=getSession(); if(!ses) showLogin(); else showCompany(ses.subdomain);
 });
+
+// ── SESSION ───────────────────────────────────
+const SESSION_KEY='ota_session';
+function getSession(){ try{ return JSON.parse(sessionStorage.getItem(SESSION_KEY)); }catch{ return null; } }
+function showLogin(msg){
+  $('loginScreen').style.display='flex';
+  try{ $('loginSub').value ||= localStorage.getItem('ota_sub')||''; }catch{}
+  $('loginError').textContent=msg||''; $('loginError').style.display=msg?'block':'none';
+  $('loginUser').focus();
+}
+function showCompany(sub){ $('brandCompany').textContent=sub?`Empresa: ${sub}`:'Reporte OTA'; }
+function logout(){ try{ sessionStorage.removeItem(SESSION_KEY); }catch{} showCompany(''); showLogin(); }
+
+async function doLogin(e){
+  e.preventDefault();
+  $('loginBtn').disabled=true; $('loginError').style.display='none';
+  try{
+    const res=await fetch('/api/login',{
+      method:'POST', headers:{'content-type':'application/json'},
+      body:JSON.stringify({subdomain:$('loginSub').value, login:$('loginUser').value.trim(), password:$('loginPass').value}),
+    });
+    const data=await res.json().catch(()=>({}));
+    if(!res.ok) return showLogin(data.error||`Error ${res.status}`);
+    try{ sessionStorage.setItem(SESSION_KEY, JSON.stringify(data)); localStorage.setItem('ota_sub', data.subdomain); }catch{}
+    $('loginPass').value='';
+    $('loginScreen').style.display='none';
+    showCompany(data.subdomain);
+  }catch(err){ showLogin('Error de conexión: '+err.message); }
+  finally{ $('loginBtn').disabled=false; }
+}
 
 // ── DATE VALIDATION ───────────────────────────
 function validateDates(){
@@ -65,16 +98,20 @@ async function doFetch(){
   });
 
   showLoading(true,'Consultando API...');
-  $('tokenExpiredBanner').style.display='none';
+  const session=getSession();
+  if(!session){ showLoading(false); return showLogin(); }
 
   try {
-    const res = await fetch(`/api/report?${qs}`);
+    const res = await fetch(`/api/report?${qs}`, {
+      headers:{ authorization:`Bearer ${session.token}`, 'x-api-key':session.apiKey, 'x-subdomain':session.subdomain,
+                ...(session.switchedUserId ? {'x-switched-user-id':session.switchedUserId} : {}) },
+    });
     const data = await res.json();
 
     if(res.status===401){
       showLoading(false);
-      $('tokenExpiredBanner').style.display='flex';
-      setStatus('Token expirado.','error');
+      try{ sessionStorage.removeItem(SESSION_KEY); }catch{}
+      showLogin((data.error||'Sesión expirada. Inicia sesión nuevamente.')+(data.detail?' — '+data.detail:''));
       return;
     }
     if(!res.ok){
@@ -116,7 +153,7 @@ function processAndRender(data){
       $('dashboardContent').style.display='flex';
       $('exportBtn').style.display='';
       $('lastUpdated').textContent='Act. '+new Date().toLocaleTimeString('es');
-      renderKPIs(parsedData); renderBarChart(parsedData); renderDonut(parsedData);
+      renderKPIs(parsedData); renderPortalSummary(parsedData);
       renderPortalCards(parsedData); buildDetailTable(); populatePortalFilter(parsedData.portales);
       switchView(currentView);
     }catch(err){showLoading(false);setStatus('Error: '+err.message,'error');console.error(err);}
@@ -127,92 +164,90 @@ function processAndRender(data){
 function extractKonnectData(data){
   const body=data?.data?.data_body;
   if(!body) throw new Error('Estructura JSON inesperada.');
-  const otaBooked=body.ota_booked||{}, mainData=Array.isArray(body.main)?body.main:[];
-  const rows=[], pm={};
-  const addP=n=>{if(!pm[n])pm[n]={name:n,count:0,devueltos:0,amount:0,devolucionTotal:0};};
+  // main: columnas por nombre de encabezado; ota_booked: orden fijo (COL)
+  const mh=(data?.data?.data_header?.main||[]).map(h=>String(h).trim());
+  const mi=(name,fb)=>{const i=mh.indexOf(name);return i>=0?i:fb;};
+  const M={desc:mi('Descripción',2),tarifa:mi('Tarifa',3),monto:mi('Monto Neto',6),pago:mi('Transacciones',7),
+    dev:mi('Devoluciones',10),crea:mi('Fecha Creado',12),mod:mi('Fecha Modificado',13),orig:mi('Origen',14),
+    dest:mi('Destino',15),serv:mi('Servicio',17),viaje:mi('Fecha de Viaje',18),pas:mi('Nombre del pasajero',20),doc:mi('N° Doc.',22)};
+  const t=v=>String(v??'').trim();
+  const fromMain=(pn,r)=>({portal:pn,descripcion:t(r[M.desc]),tarifa:parseAmount(r[M.tarifa]),montoNeto:parseAmount(r[M.monto]),
+    medioPago:t(r[M.pago]),devolucion:parseAmount(r[M.dev]),fechaCreado:t(r[M.crea]),fechaMod:t(r[M.mod]),origen:t(r[M.orig]),
+    destino:t(r[M.dest]),servicio:t(r[M.serv]),fechaViaje:t(r[M.viaje]),pasajero:t(r[M.pas]),nDoc:t(r[M.doc])});
+  const fromOta=(pn,r)=>({portal:pn,descripcion:t(r[COL.DESCRIPCION]),tarifa:parseAmount(r[COL.TARIFA]),montoNeto:parseAmount(r[COL.MONTO_NETO]),
+    medioPago:t(r[COL.TRANSACC]),devolucion:parseAmount(r[COL.DEVOLUCION]),fechaCreado:t(r[COL.FECHA_CREA]),fechaMod:t(r[COL.FECHA_MOD]),
+    origen:t(r[COL.ORIGEN]),destino:t(r[COL.DESTINO]),servicio:t(r[COL.SERVICIO]),fechaViaje:t(r[COL.FECHA_VIAJE]),pasajero:t(r[COL.PASAJERO]),nDoc:t(r[COL.N_DOC])});
 
-  for(const[rn,pd] of Object.entries(otaBooked)){
-    const pn=rn.trim()||'Sin nombre'; addP(pn);
-    for(const row of(Array.isArray(pd?.data)?pd.data:[])){
-      if(!Array.isArray(row))continue;
-      const m=parseAmount(row[COL.MONTO_NETO]),dv=parseAmount(row[COL.DEVOLUCION]);
-      const desc=String(row[COL.DESCRIPCION]||'');
-      const isDev=desc.toUpperCase().includes('DEVUELTO')||dv>0;
-      rows.push({portal:pn,descripcion:desc.trim(),tarifa:parseAmount(row[COL.TARIFA]),
-        montoNeto:m,medioPago:String(row[COL.TRANSACC]||'').trim(),devolucion:dv,
-        fechaCreado:String(row[COL.FECHA_CREA]||'').trim(),fechaMod:String(row[COL.FECHA_MOD]||'').trim(),
-        origen:String(row[COL.ORIGEN]||'').trim(),destino:String(row[COL.DESTINO]||'').trim(),
-        servicio:String(row[COL.SERVICIO]||'').trim(),fechaViaje:String(row[COL.FECHA_VIAJE]||'').trim(),
-        pasajero:String(row[COL.PASAJERO]||'').trim(),nDoc:String(row[COL.N_DOC]||'').trim(),esDevuelto:isDev});
-      pm[pn].count++; pm[pn].amount+=m; pm[pn].devolucionTotal+=dv; if(isDev)pm[pn].devueltos++;
+  // Formato nuevo: portals{ nombre:{main,ota} }. Formato antiguo (JSON cargado a mano): ota_booked + main
+  const portals=body.portals||Object.fromEntries([
+    ...Object.entries(body.ota_booked||{}).map(([k,v])=>[k,{main:[],ota:v?.data||[]}]),
+    ...(Array.isArray(body.main)&&body.main.length?[['Venta directa (sin OTA)',{main:body.main,ota:[]}]]:[]),
+  ]);
+
+  const rows=[],pm={};
+  for(const[name,p] of Object.entries(portals)){
+    const pn=name.trim()||'Sin nombre';
+    const st=pm[pn]={name:pn,count:0,devueltos:0,amount:0,devolucionTotal:0};
+    const list=[...(p.main||[]).filter(Array.isArray).map(r=>fromMain(pn,r)),...(p.ota||[]).filter(Array.isArray).map(r=>fromOta(pn,r))];
+    for(const r of list){
+      // Igual que KonnectPro: boleto vendido = monto > 0; devolución = monto devuelto > 0
+      r.esDevuelto=r.devolucion>0||r.descripcion.toUpperCase().includes('DEVUELTO');
+      if(r.montoNeto>0)st.count++;
+      if(r.devolucion>0){st.devueltos++;st.devolucionTotal+=r.devolucion;}
+      st.amount+=r.montoNeto;
+      rows.push(r);
     }
   }
-  for(const row of mainData){
-    if(!Array.isArray(row))continue;
-    const pn='Sucursal (directo)',m=parseAmount(row[6]),dv=parseAmount(row[9]); addP(pn);
-    rows.push({portal:pn,descripcion:String(row[3]||'').trim(),tarifa:parseAmount(row[4]),
-      montoNeto:m,medioPago:String(row[8]||'').trim(),devolucion:dv,
-      fechaCreado:String(row[11]||'').trim(),fechaMod:String(row[12]||'').trim(),
-      origen:String(row[13]||'').trim(),destino:String(row[14]||'').trim(),
-      servicio:String(row[16]||'').trim(),fechaViaje:String(row[17]||'').trim(),
-      pasajero:String(row[19]||'').trim(),nDoc:String(row[22]||'').trim(),esDevuelto:dv>0});
-    pm[pn].count++; pm[pn].amount+=m; pm[pn].devolucionTotal+=dv; if(dv>0)pm[pn].devueltos++;
-  }
   const portales=Object.values(pm).sort((a,b)=>b.amount-a.amount);
-  const tot={amount:portales.reduce((s,p)=>s+p.amount,0),count:portales.reduce((s,p)=>s+p.count,0),
-    devolucion:portales.reduce((s,p)=>s+p.devolucionTotal,0),devueltos:portales.reduce((s,p)=>s+p.devueltos,0)};
-  return{portales,rows,totals:tot};
+  const sum=k=>portales.reduce((s,p)=>s+p[k],0);
+  return{portales,rows,totals:{amount:sum('amount'),count:sum('count'),devolucion:sum('devolucionTotal'),devueltos:sum('devueltos')}};
 }
 
 // ── KPIs ──────────────────────────────────────
 function renderKPIs({portales,totals}){
   const neto=totals.amount-totals.devolucion;
   const kpis=[
-    {label:'Monto Neto Total',    value:fmtMoney(totals.amount), sub:'bruto vendido',           color:'#f5a623'},
-    {label:'Neto c/Devoluciones', value:fmtMoney(neto),          sub:`-${fmtMoney(totals.devolucion)} devuelto`, color:'#2ecc87'},
-    {label:'Transacciones',       value:fmtNum(totals.count),    sub:'tickets emitidos',         color:'#4d8ef5'},
-    {label:'Devueltos',           value:fmtNum(totals.devueltos),sub:`${totals.count>0?(totals.devueltos/totals.count*100).toFixed(1):0}% del total`,color:'#e8471e'},
+    {label:'Vendido (A)',         value:fmtMoney(totals.amount), sub:'monto neto de boletos',   color:'#f5a623'},
+    {label:'Devoluciones (B)',    value:'−'+fmtMoney(totals.devolucion), sub:`${fmtNum(totals.devueltos)} boletos devueltos`, color:'#e8471e'},
+    {label:'Total (A − B)',       value:fmtMoney(neto),          sub:'neto recaudado',           color:'#2ecc87'},
+    {label:'Boletos',             value:fmtNum(totals.count),    sub:'emitidos en el rango',     color:'#4d8ef5'},
     {label:'Portales',            value:portales.length,         sub:'canales activos',           color:'#9b6dff'},
     {label:'Ticket Promedio',     value:totals.count>0?fmtMoney(totals.amount/totals.count):'$0',sub:'por transacción',color:'#00d4ff'},
   ];
   $('kpiGrid').innerHTML=kpis.map(k=>`<div class="kpi-card" style="--kpi-color:${k.color}">
     <div class="kpi-label">${k.label}</div>
-    <div class="kpi-value ${String(k.value).length>9?'big':''}">${k.value}</div>
+    <div class="kpi-value">${k.value}</div>
     <div class="kpi-sub">${k.sub}</div></div>`).join('');
 }
 
-// ── BAR CHART ─────────────────────────────────
-function renderBarChart({portales}){
-  const c=$('barChart');
-  if(!portales.length){c.innerHTML='<p class="no-data">Sin datos</p>';return;}
-  const max=Math.max(...portales.map(p=>p.amount),1);
-  c.innerHTML=portales.slice(0,12).map((p,i)=>`<div class="bar-row">
-    <div class="bar-name" title="${esc(p.name)}">${esc(short(p.name,16))}</div>
-    <div class="bar-track"><div class="bar-fill" style="width:${(p.amount/max*100).toFixed(1)}%;background:${PORTAL_COLORS[i%12]}"></div></div>
-    <div class="bar-val"><span>${fmtMoney(p.amount)}</span><span class="bar-count">${fmtNum(p.count)} tkt</span></div>
-  </div>`).join('');
-}
-
-// ── DONUT ─────────────────────────────────────
-function renderDonut({portales}){
-  const w=$('donutChart');
-  if(!portales.length){w.innerHTML='<p class="no-data">Sin datos</p>';return;}
-  const top=portales.slice(0,7),total=top.reduce((s,p)=>s+p.amount,0)||1;
-  const r=60,cx=80,cy=80,st=22,circ=2*Math.PI*r;
-  let off=0;
-  const segs=top.map((p,i)=>{const d=(p.amount/total)*circ,s={d,off,c:PORTAL_COLORS[i%12]};off+=d;return s;});
-  w.innerHTML=`<svg width="160" height="160" viewBox="0 0 160 160" class="donut-svg">
-    <circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="var(--bg3)" stroke-width="${st}"/>
-    ${segs.map(s=>`<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${s.c}" stroke-width="${st}"
-      stroke-dasharray="${s.d} ${circ-s.d}" stroke-dashoffset="${-(s.off-circ*.25)}" transform="rotate(-90 ${cx} ${cy})"/>`).join('')}
-    <text x="${cx}" y="${cy-6}" text-anchor="middle" font-family="IBM Plex Mono,monospace" font-size="9" fill="var(--muted)">${top.length} portales</text>
-    <text x="${cx}" y="${cy+8}" text-anchor="middle" font-family="IBM Plex Mono,monospace" font-size="9" fill="var(--muted)">${fmtNum(parsedData?.totals?.count||0)} tkt</text>
-  </svg>
-  <div class="donut-legend">${top.map((p,i)=>`<div class="legend-row">
-    <span class="legend-dot" style="background:${PORTAL_COLORS[i%12]}"></span>
-    <span class="legend-name" title="${esc(p.name)}">${esc(short(p.name,14))}</span>
-    <span class="legend-pct">${(p.amount/total*100).toFixed(1)}%</span>
-  </div>`).join('')}</div>`;
+// ── PORTAL SUMMARY (resumen) ──────────────────
+function renderPortalSummary({portales,totals}){
+  const body=$('portalSummaryBody'), foot=$('portalSummaryFoot');
+  if(!portales.length){body.innerHTML='<tr><td colspan="7" class="no-data">Sin ventas en este rango.</td></tr>';foot.innerHTML='';return;}
+  body.innerHTML=portales.map(p=>{
+    const share=totals.amount>0?p.amount/totals.amount*100:0, c=PORTAL_COLORS[pidx(p.name)%12];
+    return `<tr class="clickable-row" tabindex="0" data-portal="${esc(p.name)}" aria-label="Ver detalle de ${esc(p.name)}">
+      <td class="text-field portal-cell"><span class="portal-dot" style="background:${c}" aria-hidden="true"></span>${esc(p.name)}</td>
+      <td class="align-right">${fmtNum(p.count)}</td>
+      <td class="align-right">${fmtMoney(p.amount)}</td>
+      <td class="align-right ${p.devolucionTotal>0?'devuelto-cell':'muted-cell'}">${p.devolucionTotal>0?'−'+fmtMoney(p.devolucionTotal):'—'}</td>
+      <td class="align-right amount strong">${fmtMoney(p.amount-p.devolucionTotal)}</td>
+      <td class="share-col"><div class="share"><div class="share-track"><div class="share-fill" style="width:${share.toFixed(1)}%;background:${c}"></div></div><span>${share.toFixed(1)}%</span></div></td>
+      <td class="align-right ${p.devueltos?'devuelto-cell':'muted-cell'}">${fmtNum(p.devueltos)}</td>
+    </tr>`;}).join('');
+  foot.innerHTML=`<tr>
+    <th scope="row" class="text-field">Total</th>
+    <td class="align-right">${fmtNum(totals.count)}</td>
+    <td class="align-right">${fmtMoney(totals.amount)}</td>
+    <td class="align-right devuelto-cell">−${fmtMoney(totals.devolucion)}</td>
+    <td class="align-right amount strong">${fmtMoney(totals.amount-totals.devolucion)}</td>
+    <td class="share-col">100%</td>
+    <td class="align-right">${fmtNum(totals.devueltos)}</td></tr>`;
+  body.querySelectorAll('tr[data-portal]').forEach(tr=>{
+    const go=()=>{$('filterPortal').value=tr.dataset.portal;$('tableSearch').value='';switchView('detalle');};
+    tr.addEventListener('click',go);
+    tr.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();go();}});
+  });
 }
 
 // ── PORTAL CARDS ──────────────────────────────
@@ -268,10 +303,14 @@ function applyFilters(){
   });
   if(sortCol)f.sort((a,b)=>{const va=a[sortCol]??'',vb=b[sortCol]??'';return typeof va==='number'?sortDir*(va-vb):sortDir*String(va).localeCompare(String(vb),'es');});
   $('rowCount').textContent=`${fmtNum(f.length)} de ${fmtNum(allRows.length)} filas`;
+  document.querySelectorAll('#tableHead th').forEach(th=>th.setAttribute('aria-sort',th.dataset.col===sortCol?(sortDir>0?'ascending':'descending'):'none'));
+  const tm=f.reduce((a,r)=>a+r.montoNeto,0), td=f.reduce((a,r)=>a+r.devolucion,0);
+  $('tableFoot').innerHTML=`<tr><th scope="row" class="text-field" colspan="7">Total filtrado · ${fmtNum(f.filter(r=>r.montoNeto>0).length)} boletos · ${fmtNum(f.filter(r=>r.devolucion>0).length)} devoluciones · neto ${fmtMoney(tm-td)}</th>
+    <td class="align-right amount strong">${fmtMoney(tm)}</td><td class="align-right devuelto-cell">${td?'−'+fmtMoney(td):'—'}</td><td></td></tr>`;
   $('tableBody').innerHTML=f.map(r=>{
     const ci=pidx(r.portal)%12;
     return `<tr class="${r.esDevuelto?'row-devuelto':''}">
-      <td class="text-field portal-cell"><span class="portal-dot" style="background:${PORTAL_COLORS[ci]}"></span>${esc(short(r.portal,14))}</td>
+      <td class="text-field portal-cell"><span class="portal-dot" style="background:${PORTAL_COLORS[ci]}"></span>${esc(r.portal)}</td>
       <td class="text-field mono-sm" title="${esc(r.descripcion)}">${esc(short(r.descripcion,22))}</td>
       <td class="text-field">${esc(r.pasajero)}</td>
       <td class="text-field">${esc(r.origen)}</td>
@@ -299,7 +338,7 @@ function doExportCSV(){
 // ── NAV ───────────────────────────────────────
 function switchView(v){
   currentView=v;
-  document.querySelectorAll('.nav-link').forEach(l=>l.classList.toggle('active',l.dataset.view===v));
+  document.querySelectorAll('.nav-link').forEach(l=>{const on=l.dataset.view===v;l.classList.toggle('active',on);on?l.setAttribute('aria-current','page'):l.removeAttribute('aria-current');});
   document.querySelectorAll('.view').forEach(el=>el.style.display='none');
   const el=$(`view-${v}`); if(el)el.style.display='';
   $('viewTitle').textContent={resumen:'Resumen General',portales:'Ventas por Portal',detalle:'Detalle de Transacciones'}[v]||v;
@@ -308,7 +347,7 @@ function switchView(v){
 
 // ── UTILS ─────────────────────────────────────
 function parseAmount(v){if(!v&&v!==0)return 0;if(typeof v==='number')return v;return parseFloat(String(v).replace(/[$.\s]/g,'').replace(',','.'))||0;}
-function fmtMoney(v){const n=Math.abs(parseFloat(v)||0),s=v<0?'-':'';if(n>=1e6)return s+'$'+(n/1e6).toFixed(2)+'M';if(n>=1e3)return s+'$'+(n/1e3).toFixed(0)+'K';return s+'$'+n.toLocaleString('es-CL',{maximumFractionDigits:0});}
+function fmtMoney(v){const n=Math.round(parseFloat(v)||0);return(n<0?'−':'')+'$'+Math.abs(n).toLocaleString('es-CL');}
 function fmtNum(v){return parseInt(v||0).toLocaleString('es-CL');}
 function short(s,m){s=String(s||'');return s.length>m?s.slice(0,m)+'…':s;}
 function esc(s){return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
