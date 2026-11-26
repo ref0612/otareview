@@ -52,7 +52,7 @@ export default async function handler(req, res) {
     gds_agent: '', locale: 'es',
   });
 
-  const apiUrl = `https://api-pullman.konnectpro.cl/api/v2/reports/branch_collection_report/${REPORT_ID}?${qs}`;
+  const apiUrl = `https://api-blinatal.konnectpro.cl/api/v2/reports/branch_collection_report/${REPORT_ID}?${qs}`;
 
   try {
     const apiRes = await fetch(apiUrl, {
